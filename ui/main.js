@@ -196,45 +196,50 @@ function applySettings(cfg) {
     setVal("set-mic", cfg.mic ?? "");
   }
   setVal("set-ui_lang", cfg.ui_lang ?? "auto");
-  for (const k of ["aec", "zh"]) document.querySelector(`.switch[data-k="${k}"]`)?.classList.toggle("on", !!cfg[k]);
+  for (const k of ["aec", "zh", "autostart", "autorecord"]) document.querySelector(`.switch[data-k="${k}"]`)?.classList.toggle("on", !!cfg[k]);
 }
 
-// "对方": the default output, an output device, or one app ("app:<exe>"); the app list follows
-// what is running, so it is refilled now and then - but not while its dropdown is open
-function fillDevices() {
+// "对方": the default output, an output device, or one app ("app:<exe>"). The backend sends new
+// lists as devices are plugged in and apps open or quit; a dropdown that is open (focused) is
+// left alone and refilled just before it opens next (or when it loses focus).
+function fillDevices(force = null) {
   const cfg = store.status.settings ?? {};
   filledFor = `${cfg.speaker ?? ""}\n${cfg.mic ?? ""}`;
   const option = (value, label) => `<option value="${escapeHtml(value)}">${escapeHtml(label)}</option>`;
-  // a saved device that isn't there now still shows as chosen (it is used again once it is back)
-  const withSaved = (names, saved) => (saved && !saved.startsWith("app:") && !names.includes(saved) ? [saved, ...names] : names);
+  const group = (label, items) => (items.length ? `<optgroup label="${escapeHtml(label)}">${items.join("")}</optgroup>` : "");
+  // a chosen device that isn't plugged in still shows as chosen (it is used again once it is back)
+  const devices = (names, saved) => [
+    ...(saved && !saved.startsWith("app:") && !names.includes(saved) ? [option(saved, t("dev.missing", { name: saved }))] : []),
+    ...names.map((n) => option(n, n))];
   const fill = (id, html) => {
     const el = $(id);
-    if (document.activeElement === el) { el.dataset.stale = "1"; return; }
+    if (document.activeElement === el && force !== id) { el.dataset.stale = "1"; return; }
+    delete el.dataset.stale;
     el.innerHTML = html;
     el.value = (id === "set-speaker" ? cfg.speaker : cfg.mic) ?? "";
   };
-  const speakers = withSaved(store.devices.speakers ?? [], cfg.speaker).map((n) => option(n, n)).join("");
+  const speakers = devices(store.devices.speakers ?? [], cfg.speaker);
   let html = option("", t("dev.default_out"));
   const apps = store.devices.apps;
   if (apps) {  // null: this Windows can't capture a single app
     const saved = cfg.speaker?.startsWith("app:") ? cfg.speaker : null;
-    const list = apps.map((a) => option(`app:${a.exe}`, a.name));
-    if (saved && !apps.some((a) => `app:${a.exe}` === saved)) {
-      list.unshift(option(saved, t("dev.app_off", { name: saved.slice(4).replace(/\.exe$/i, "") })));
-    }
-    html += `<optgroup label="${escapeHtml(t("dev.outputs"))}">${speakers}</optgroup>`;
-    if (list.length) html += `<optgroup label="${escapeHtml(t("dev.apps"))}">${list.join("")}</optgroup>`;
+    const off = saved && !apps.some((a) => `app:${a.exe}` === saved)
+      ? [option(saved, t("dev.app_off", { name: saved.slice(4).replace(/\.exe$/i, "") }))] : [];
+    const opt = (a) => option(`app:${a.exe}`, a.name);
+    html += group(t("dev.outputs"), speakers) +
+      group(t("dev.apps"), [...off, ...apps.filter((a) => a.sound).map(opt)]) +
+      group(t("dev.apps_quiet"), apps.filter((a) => !a.sound).map(opt));
   } else {
-    html += speakers;
+    html += speakers.join("");
   }
   fill("set-speaker", html);
-  fill("set-mic", option("", t("dev.default_in")) +
-    withSaved(store.devices.mics ?? [], cfg.mic).map((n) => option(n, n)).join(""));
+  fill("set-mic", option("", t("dev.default_in")) + devices(store.devices.mics ?? [], cfg.mic).join(""));
 }
 for (const id of ["set-speaker", "set-mic"]) {
-  $(id).addEventListener("blur", () => { if ($(id).dataset.stale) { delete $(id).dataset.stale; fillDevices(); } });
+  const fresh = () => { if ($(id).dataset.stale) fillDevices(id); };
+  for (const ev of ["mousedown", "keydown", "blur"]) $(id).addEventListener(ev, fresh);  // before it opens
 }
-store.addEventListener("devices", fillDevices);
+store.addEventListener("devices", () => fillDevices());
 fillDevices();
 
 /* ---------------------------------------------------------------- API keys */

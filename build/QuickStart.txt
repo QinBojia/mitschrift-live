@@ -18,8 +18,9 @@ Real-time captions and translation: what your computer plays ("Them") and your m
    Without a key you still get captions (set Translate to "Off").
 
 3. Using it
-   - Press Start. The first start loads the models (a few seconds; the NPU edition optimizes
-     the model for the NPU once, about a minute).
+   - The app starts capturing and recording when it opens (Settings -> Startup to turn that
+     off); Start / Pause at the top left. The first start loads the models (a few seconds; the
+     NPU edition optimizes the model for the NPU once, about a minute).
    - Choose the translation language at the top right.
    - The floating caption bar can be dragged anywhere and resized at its edges (taller = more
      of the earlier captions in view); its buttons appear on hover. Click-through lets clicks reach the window below; Ctrl+Alt+L turns it off.
@@ -30,7 +31,8 @@ Real-time captions and translation: what your computer plays ("Them") and your m
      window and the caption bar.
    - Settings -> Audio -> Them: an output device, or only one app's sound (e.g. just Zoom), so
      music and notifications stay out of the captions. Muting that app in the Windows volume
-     mixer also mutes its captions.
+     mixer also mutes its captions. The lists follow devices being plugged in and apps opening
+     or closing; an unplugged device that was chosen is used again when it is back.
    - Speakers work (echo cancellation), headphones work best.
 
 4. Editions

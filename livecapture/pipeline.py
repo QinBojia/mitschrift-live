@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import appaudio, models
-from .audio import AudioSystem, FileSource, LiveSource
+from .audio import LOOPBACK, AudioSystem, FileSource, LiveSource
 from .edition import EDITION
 from .echo import EchoCanceller, EchoFilter
 from .i18n import tr
@@ -41,6 +41,8 @@ class Settings:
     scene: str = DEFAULT_SCENE
     azure_region: str = ""  # Microsoft Translator: the resource's region ("" = global / AZURE_TRANSLATOR_REGION)
     record_dir: str = ""  # where ● Record saves ("" = Documents\Mitschrift Live)
+    autostart: bool = True  # start capturing when the app opens
+    autorecord: bool = True  # ● Record is on when the app opens (with autostart: recording right away)
     aec: bool = True
     echo_filter: bool = True
     zh: bool = True  # Chinese detection / SenseVoice
@@ -125,6 +127,7 @@ class Pipeline:
         self.translator: Translator | None = None
         self.echo_filter: EchoFilter | None = None
         self.sources: dict = {}  # open devices (or files) by stream
+        self.missing: dict[str, str] = {}  # stream -> its chosen device, which isn't plugged in
         self.procs: dict[str, StreamProcessor] = {}  # the sides that are on: recognized, shown, recorded
         self._system: AudioSystem | None = None
         self._aec: EchoCanceller | None = None
@@ -186,6 +189,8 @@ class Pipeline:
         for k in STREAMS:
             if k in want and k not in self.procs:
                 self._add_proc(k)
+        for k in [k for k in self.missing if not need[k]]:
+            del self.missing[k]
         failed = None
         for k, kind, device in (("other", "loopback", s.speaker), ("me", "mic", s.mic)):
             if need[k] and k not in self.sources:
@@ -197,6 +202,13 @@ class Pipeline:
                         src = LiveSource(self._system, kind, device or None)
                     src.start(self._feeds[k])
                     self.sources[k] = src
+                    self.missing.pop(k, None)
+                except LookupError:
+                    if not device:
+                        raise
+                    # the chosen device isn't plugged in: the side stays on, without sound, and
+                    # the backend restarts capture when the device is back (server._on_devices_changed)
+                    self.missing[k] = device
                 except Exception as e:  # noqa: BLE001 - e.g. no microphone: the other side still runs
                     self._drop_proc(k)
                     failed = failed or e
@@ -217,6 +229,13 @@ class Pipeline:
         if p:
             p.stop()
             p.join(timeout=10)
+
+    def disconnect(self, k: str) -> None:
+        """The chosen device of this side was unplugged: close it, the side waits for it."""
+        with self._lock:
+            if k in self.sources:
+                self._close_source(k)
+                self.missing[k] = self.settings.speaker if k == "other" else self.settings.mic
 
     def _close_source(self, k: str) -> None:
         src = self.sources.pop(k, None)
@@ -298,7 +317,8 @@ class Pipeline:
     # ---- status --------------------------------------------------------------
     def describe_sources(self) -> dict[str, str]:
         """Short device names for the status bar."""
-        return {k: src.name.replace(" [Loopback]", "") for k, src in self.sources.items()}
+        names = {k: tr("device.missing", name=d.replace(LOOPBACK, "")) for k, d in self.missing.items()}
+        return {**names, **{k: src.name.replace(LOOPBACK, "") for k, src in self.sources.items()}}
 
     def stats(self) -> dict:
         asr = self.engine.stats() if self.engine else None

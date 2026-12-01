@@ -203,18 +203,23 @@ The engines work best with converted encoders, made once with the scripts in `be
 
 ## Using the app
 
-- **Start / Pause**; **中文 / English / Deutsch / Off**: translation target.
+- **Start / Pause**; **中文 / English / Deutsch / Off**: translation target. By default the app
+  starts capturing and recording as soon as it opens (Settings -> Startup, two switches).
 - **Them / Me** in the status line are switches (also in the tray menu): click one to stop
   listening to system audio or to the microphone. A side that is off is not recognized,
   shown or recorded, and comes back at once when switched on again. With only the
   microphone on, its captions are labelled *Room*. (With echo cancellation on, system
   audio is still picked up as the reference for the microphone, but not transcribed.)
 - **Settings -> Audio -> Them**: the Windows default output, another output device, or *only
-  one app's sound*. The app list shows the apps that have played sound since they started;
-  an app chosen there is picked up when it starts and followed until it quits (Windows'
-  process loopback, Windows 10 2004 or later). It is what the app plays after its volume in
-  the Windows volume mixer: muting the app there also mutes its captions. With one app
-  chosen, the echo canceller only knows that app's sound.
+  one app's sound*. The app list shows the apps that have played sound since they started,
+  then the other apps with a window; an app chosen there is picked up when it starts and
+  followed until it quits (Windows' process loopback, Windows 10 2004 or later). It is what
+  the app plays after its volume in the Windows volume mixer: muting the app there also mutes
+  its captions. With one app chosen, the echo canceller only knows that app's sound.
+  The device and app lists follow what is plugged in and running (checked every 2 s; an open
+  list is refreshed the next time it opens). A chosen device that is unplugged shows as
+  *disconnected* and is used again as soon as it is back; with "Windows default", capture
+  follows the default device. Switching devices doesn't split a recording.
 - **Caption bar**: show / hide it. Drag it by its body, resize it at its edges; its buttons
   (A− A+, what to show, click-through, ×) appear on hover. The newest caption is at the
   bottom and earlier ones fill the space above it: drag the bar taller to keep more of

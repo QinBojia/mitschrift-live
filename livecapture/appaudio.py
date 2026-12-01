@@ -270,30 +270,77 @@ def describe(path: str | None, exe: str) -> str:
     return name
 
 
+# processes whose windows don't stand for an app of their own (UWP apps' frames belong to
+# ApplicationFrameHost; their sound comes from the app's own process, listed once it plays)
+NOT_APPS = SHELLS | {"applicationframehost.exe", "textinputhost.exe", "shellexperiencehost.exe",
+                     "searchhost.exe", "startmenuexperiencehost.exe", "lockapp.exe"}
+
+_u32 = ctypes.WinDLL("user32", use_last_error=True)
+_EnumProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+_u32.EnumWindows.argtypes = [_EnumProc, wintypes.LPARAM]
+_u32.GetWindow.restype = wintypes.HWND
+_u32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+_u32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+_u32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+_u32.IsWindowVisible.argtypes = [wintypes.HWND]
+_u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, POINTER(wintypes.DWORD)]
+try:
+    _dwm = ctypes.WinDLL("dwmapi")
+    _dwm.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, c_void_p, wintypes.DWORD]
+except OSError:
+    _dwm = None
+
+
+def window_pids() -> set[int]:
+    """Processes with a window as the taskbar shows them: visible, titled, not owned by another
+    window, not a tool window (like our caption bar), not cloaked (hidden UWP frames)."""
+    pids: set[int] = set()
+
+    def visit(hwnd, _):
+        if not _u32.IsWindowVisible(hwnd) or _u32.GetWindow(hwnd, 4) or not _u32.GetWindowTextLengthW(hwnd):
+            return True  # GW_OWNER = 4
+        if _u32.GetWindowLongW(hwnd, -20) & 0x80:  # GWL_EXSTYLE, WS_EX_TOOLWINDOW
+            return True
+        cloaked = wintypes.DWORD()
+        if _dwm and not _dwm.DwmGetWindowAttribute(hwnd, 14, byref(cloaked), 4) and cloaked.value:  # DWMWA_CLOAKED
+            return True
+        pid = wintypes.DWORD()
+        _u32.GetWindowThreadProcessId(hwnd, byref(pid))
+        pids.add(pid.value)
+        return True
+
+    _u32.EnumWindows(_EnumProc(visit), 0)
+    return pids
+
+
 def list_apps() -> list[dict]:
-    """Apps that have used sound since they started (an audio session), for the dropdown:
-    [{"exe": "Zoom.exe", "name": "Zoom Workplace"}], sorted by name; not this app itself."""
+    """The apps for the dropdown: [{"exe": "Zoom.exe", "name": "Zoom Workplace", "sound": True}],
+    those that have used sound since they started (an audio session) first, then the others
+    with a window; each sorted by name; not this app itself."""
     global _listed
-    pids = session_pids()
-    if _listed and _listed[0] == pids:  # the same sessions: the same apps (spares the snapshot, ~15 ms)
+    sounds, windows = session_pids(), window_pids()
+    if _listed and _listed[0] == (sounds, windows):  # nothing changed: spares the snapshot (~15 ms)
         return _listed[1]
     procs = snapshot()
     own_dir = os.path.dirname(sys.executable).lower()
     apps: dict[str, dict] = {}
-    for pid in pids:
+    for pid in [*sounds, *sorted(windows)]:
         root = app_root(pid, procs)
-        if root is None or root == os.getpid() or procs[root][0] in apps:
+        if root is None or root == os.getpid() or procs[root][0] in NOT_APPS:
+            continue
+        if procs[root][0] in apps:
+            apps[procs[root][0]]["sound"] |= pid in sounds
             continue
         path = exe_path(root)
         if path and os.path.dirname(path).lower() == own_dir:
             continue  # our own interpreter (e.g. the capture keeps a silent stream open)
         exe = os.path.basename(path) if path else procs[root][0]
-        apps[procs[root][0]] = {"exe": exe, "name": describe(path, exe)}
-    _listed = (pids, sorted(apps.values(), key=lambda a: a["name"].lower()))
+        apps[procs[root][0]] = {"exe": exe, "name": describe(path, exe), "sound": pid in sounds}
+    _listed = ((sounds, windows), sorted(apps.values(), key=lambda a: (not a["sound"], a["name"].lower())))
     return _listed[1]
 
 
-_listed: tuple[list[int], list[dict]] | None = None  # the last list_apps() and the sessions it came from
+_listed: tuple[tuple, list[dict]] | None = None  # the last list_apps() and the processes it came from
 
 
 class _Capture:

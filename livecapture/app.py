@@ -295,7 +295,7 @@ def main() -> None:
         app.tray.start()
         if backend:
             backend.preload()  # load models while the user looks at the window
-            if args.autostart:
+            if args.autostart or backend.settings.autostart:  # (and ● Record, if autorecord)
                 backend.request_start()
 
     webview.start(on_start, debug=args.debug, icon=icon)

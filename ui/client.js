@@ -7,7 +7,8 @@
 //   {type:"status", connected, running, loading, engine, device, model, target, scene,
 //        settings:{...}, sources:{other,me}, asr_ms, mt_ms, error, lag}
 //   {type:"levels", other, me}            (dBFS, ~10 Hz)
-//   {type:"devices", speakers:[name], mics:[name], apps:[{exe, name}] | null}  (apps: for "app:<exe>" as speaker)
+//   {type:"devices", speakers:[name], mics:[name], apps:[{exe, name, sound}] | null}  (apps: for "app:<exe>" as speaker;
+//        sound: it has played sound - those come first)
 //   {type:"clear"}                         (the captions so far were cleared)
 // The page URL carries ?port=&token= from the desktop shell (livecapture/server.py).
 // Client -> server:
@@ -108,8 +109,8 @@ function runDemo(store) {
   });
   store.apply({ type: "devices", speakers: ["Speakers (Realtek Audio)", "Headphones (USB Audio)"],
     mics: ["Microphone (USB Audio)"],
-    apps: [{ exe: "chrome.exe", name: "Google Chrome" }, { exe: "ms-teams.exe", name: "Microsoft Teams" },
-           { exe: "Zoom.exe", name: "Zoom Workplace" }] });
+    apps: [{ exe: "ms-teams.exe", name: "Microsoft Teams", sound: true }, { exe: "Zoom.exe", name: "Zoom Workplace", sound: true },
+           { exe: "chrome.exe", name: "Google Chrome", sound: false }] });
   let speaking = null;
   setInterval(() => {
     const lv = (s) => (speaking === s ? -30 + Math.random() * 18 : -62 + Math.random() * 6);

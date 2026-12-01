@@ -57,6 +57,40 @@ class AudioSystem:
         raise LookupError(f"no {kind} device matching {query!r}; run with --list-devices")
 
 
+LOOPBACK = " [Loopback]"  # PyAudioWPatch's name for an output device's loopback: "<name> [Loopback]"
+
+
+def endpoint_names(flow: str) -> list[str]:
+    """The active output ("render") or input ("capture") devices' names, from Windows itself
+    (needs COM on the calling thread) - PortAudio's list can't be used to notice new devices:
+    it enumerates them only when its first instance starts, and the capture keeps one open."""
+    from comtypes import GUID
+    from pycaw.api.mmdeviceapi.depend import PROPERTYKEY
+    from pycaw.constants import DEVICE_STATE, EDataFlow
+    from pycaw.pycaw import AudioUtilities
+
+    key = PROPERTYKEY()
+    key.fmtid, key.pid = GUID("{a45c254e-df1c-4efd-8020-67d146a850e0}"), 14  # PKEY_Device_FriendlyName
+    which = EDataFlow.eRender if flow == "render" else EDataFlow.eCapture
+    col = AudioUtilities.GetDeviceEnumerator().EnumAudioEndpoints(which.value, DEVICE_STATE.ACTIVE.value)
+    names = []
+    for i in range(col.GetCount()):
+        try:
+            pv = col.Item(i).OpenPropertyStore(0).GetValue(key)  # STGM_READ
+            name = pv.GetValue()
+            pv.clear()
+        except Exception:  # noqa: BLE001, S112 - a device that went away meanwhile
+            continue
+        if isinstance(name, str) and name:
+            names.append(name)
+    return names
+
+
+def device_present(query: str, names: list[str]) -> bool:
+    """Would AudioSystem.find() match this saved device name among these names?"""
+    return any(query.lower() in n.lower() for n in names)
+
+
 class LiveSource:
     def __init__(self, system: AudioSystem, kind: str, device: str | None = None):
         self.system, self.kind = system, kind

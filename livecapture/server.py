@@ -31,7 +31,7 @@ from websockets.asyncio.server import ServerConnection, serve
 
 from . import __version__, appaudio, i18n, keys, models
 from .i18n import tr
-from .audio import AudioSystem
+from .audio import LOOPBACK, AudioSystem, device_present, endpoint_names
 from .edition import EDITION
 from .pipeline import STREAMS, ModelCache, Pipeline, Settings
 from .recorder import DEFAULT_DIR as DEFAULT_RECORD_DIR
@@ -81,14 +81,16 @@ class Backend:
         self.error: str | None = None
         self.session = 0
         self.levels = {"other": -100.0, "me": -100.0}
-        # recording: a per-launch toggle (never saved, so nothing is recorded by surprise)
-        self.record_on = False
+        # recording: a per-launch toggle, on at launch if the settings say so (autorecord)
+        self.record_on = self.settings.autorecord and not self.settings.file
         self.record_dir = Path(self.settings.record_dir) if self.settings.record_dir else DEFAULT_RECORD_DIR
         self.recorder: Recorder | None = None
         self.last_recording: str | None = None
         self.history: list[dict] = []  # finished captions since launch / the last clear (see above)
         self._hist_lock = threading.Lock()  # history + recorder: no caption lost or doubled at ● Record
-        self._apps: list[dict] = []  # apps with an audio session (appaudio.list_apps), from the device watch
+        self._apps: list[dict] = []  # apps for "Them" (appaudio.list_apps), from the device watch
+        self._devices: dict[str, list[str]] = {"speakers": [], "mics": []}  # from the device watch
+        self._watching = False  # the device watch runs (else the lists come from PortAudio)
         self.notice: str | None = None  # short info line for the UI (e.g. device switched)
         self._notice_until = 0.0
         self._clients: set[ServerConnection] = set()
@@ -116,35 +118,43 @@ class Backend:
             asyncio.run(main())
 
         threading.Thread(target=run, daemon=True, name="backend-ws").start()
-        threading.Thread(target=self._watch_default_devices, daemon=True, name="device-watch").start()
+        threading.Thread(target=self._watch_devices, daemon=True, name="device-watch").start()
         ready.wait(10)
         return self.port
 
-    # ---- follow the Windows default devices ------------------------------------------
-    def _watch_default_devices(self) -> None:
-        """Every 2 s: if the Windows default output/input changed (headphones plugged in,
-        a USB mic, ...), restart capture on the new device for streams set to "default".
-        Also keeps the list of apps that use sound (for "Them") current in the dropdown."""
+    # ---- watch the devices and apps ---------------------------------------------------
+    def _watch_devices(self) -> None:
+        """Every 2 s, asking Windows itself:
+        - the output / input devices and the apps (those with sound first, then those with a
+          window) for the dropdowns: sent to the page when they change, which also notices a
+          chosen device being unplugged or coming back (_on_devices_changed);
+        - the Windows default output / input (headphones plugged in, a USB mic, ...): capture
+          moves to the new one for the sides set to "default"."""
         try:
             import comtypes
             from pycaw.constants import EDataFlow, ERole
             from pycaw.pycaw import AudioUtilities
 
             comtypes.CoInitialize()
-        except Exception:  # noqa: BLE001 - no pycaw: just don't follow
+        except Exception:  # noqa: BLE001 - no pycaw: the lists come from PortAudio, no following
             return
+        self._watching = True
         last = None
         while True:
+            try:
+                devices = {"speakers": [n + LOOPBACK for n in endpoint_names("render")],
+                           "mics": endpoint_names("capture")}
+            except Exception:  # noqa: BLE001 - keep the last lists
+                devices = self._devices
+            apps = self._apps
             if appaudio.supported():
                 try:
                     apps = appaudio.list_apps()
                 except Exception:  # noqa: BLE001 - keep the last list
-                    apps = self._apps
-                if apps != self._apps:
-                    self._apps = apps
-                    self._ctl.submit(self._send_devices)
-            if self._stopping.wait(2.0):
-                return
+                    pass
+            if devices != self._devices or apps != self._apps:
+                self._devices, self._apps = devices, apps
+                self._ctl.submit(self._on_devices_changed)
             try:
                 e = AudioUtilities.GetDeviceEnumerator()
                 names = tuple(
@@ -152,10 +162,36 @@ class Backend:
                     for flow in (EDataFlow.eRender, EDataFlow.eCapture)
                 )
             except Exception:  # noqa: BLE001 - e.g. no device of one kind right now
-                continue
-            if last is not None and names != last:
+                names = None
+            if names and last is not None and names != last:
                 self._ctl.submit(self._on_default_devices_changed, *names)
-            last = names
+            last = names or last
+            if self._stopping.wait(2.0):
+                return
+
+    def _on_devices_changed(self) -> None:
+        """New lists for the dropdowns; a chosen device (not "default", not an app) that was
+        unplugged is closed and waited for, one that is back is opened again (a restart: the
+        capture's PortAudio only knows the devices there were when it started)."""
+        self._send_devices()
+        p, s = self.pipeline, self.settings
+        if not (p and p.running) or s.file:
+            return
+        back = []
+        for k, name, names in (("other", s.speaker, self._devices["speakers"]), ("me", s.mic, self._devices["mics"])):
+            if not name or appaudio.app_exe(name):
+                continue
+            present = device_present(name, names)
+            if k in p.missing and present:
+                back.append(name.replace(LOOPBACK, ""))
+            elif k in p.sources and not present:
+                p.disconnect(k)
+                self._record_event("disconnected", side=k, device=name)
+                self._notify(tr("devices.lost", name=name.replace(LOOPBACK, "")), secs=15)
+        if back:
+            self.stop()
+            self.start()
+            self._notify(tr("devices.back", name=", ".join(back)))
 
     def _on_default_devices_changed(self, speaker: str, mic: str) -> None:
         self._send_devices()  # the dropdown lists changed too
@@ -494,6 +530,10 @@ class Backend:
             self._ctl.submit(self.stop)
 
     def _send_devices(self) -> None:
+        if self._watching:  # the device watch keeps the lists (PortAudio's can be out of date)
+            self.broadcast({"type": "devices", **self._devices,
+                            "apps": self._apps if appaudio.supported() else None})
+            return
         try:
             system = AudioSystem()
             try:
